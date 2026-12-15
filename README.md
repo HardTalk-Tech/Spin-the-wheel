@@ -13,19 +13,37 @@ Or by hand: `npm run build`, then `npm run serve`.
 
 | Input | Action |
 | --- | --- |
-| Space / Enter, click the wheel, SPIN button | Spin (ignored while spinning) |
+| **Space** (hold, then release) | Spin. Hold longer for a stronger throw: a quick tap is gentle (~9 s), a full 1.5 s charge is strongest (~16 s). The POWER meter fills and the wheel winds back while held. |
+| Enter, click the wheel, SPIN button | Spin at medium strength |
 | Any key / click on the result | Close the result early (it closes by itself after 5 s) |
 | F | Toggle fullscreen |
-| X | Operator shortcut: spin that always lands on **SHOTS** |
-| Z | Operator shortcut: spin that always lands on **SOFT DRINKS** |
+| **X** (hold, then release) | Operator: spin that always lands on **SHOTS** (also uses up the current block's SHOTS) |
+| **Z** (hold, then release) | Operator: spin that always lands on **SOFT DRINKS** |
+| Shift + S (hold) | Operator: show the SHOTS schedule status in the top-left corner |
+| Shift + R | Operator: reset the 8-minute clock (it restarts on the next spin) |
 
 Sound starts on the first spin (browser autoplay rule). The cursor hides after 3 s idle.
+Upright phones show a "turn your phone sideways" screen.
+
+## SHOTS rule
+
+Results are not purely random. **SHOTS comes up at most once per 8-minute block**:
+
+- The clock starts at the first spin of the event and is saved in the browser, so a reload doesn't reset it.
+  Press **Shift + R** before the event to clear any rehearsal spins.
+- Each 8-minute block has one secret random moment. The first spin after that moment lands on SHOTS.
+  Every other spin lands on SOFT DRINKS.
+- If nobody spins between the moment and the end of the block, that block has no SHOTS.
+- X forces SHOTS any time (and counts as that block's SHOTS). Z forces SOFT DRINKS.
 
 ## Development
 
 - `npm run dev`: dev server.
 - `npm run assets`: regenerate `public/assets` from `../HardTalk_Christmas` (runs automatically before `dev` and `build`; skipped when that folder is absent, e.g. on Vercel).
-- `npm run check:fairness`: simulates 60,000 spins and checks equal odds per slice, landing accuracy and motion limits.
+- `npm run check:fairness`: checks spin landing accuracy and motion limits at every strength, and
+  simulates hours of spins to verify the SHOTS rule (≤ 1 per block, X/Z overrides, reset).
+- Dev only: `http://localhost:3000/?blockMs=30000` shortens the 8-minute block for testing. It is
+  ignored in production builds.
 
 ## Deploying
 
@@ -34,10 +52,10 @@ Sound starts on the first spin (browser autoplay rule). The cursor hides after 3
 
 ## How it works
 
-- `src/lib/spinPlan.ts`: the winning slice comes from `crypto.getRandomValues` with rejection
-  sampling. The landing point is random inside the slice (never within 12% of a divider). The
-  motion (quick hand flick, then coasting under friction + light air drag, ~15 s) is then solved to
-  stop exactly there.
+- `src/lib/shotsSchedule.ts`: decides SHOTS or SOFT DRINKS for each spin (the 8-minute rule).
+- `src/lib/spinPlan.ts`: picks a random slice of the decided kind and a random landing point inside
+  it (never within 12% of a divider). The motion (quick hand flick, then coasting under
+  friction + light air drag, 9–16 s depending on strength) is then solved to stop exactly there.
 - `src/lib/wheelArt.ts`: draws the wheel and labels to a canvas at start-up and bakes a ladder of
   rotational motion-blur copies (0–12°). Each frame shows the blur matching the arc the wheel
   moves in that frame (adapts to 30/60 Hz). Top speed is capped at 480°/s (≤ 16° per frame at

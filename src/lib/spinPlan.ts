@@ -1,6 +1,6 @@
 // Builds one spin as a pure function of time: position(t) -> wheel rotation in degrees.
 //
-// Physically based motion of a hand-spun prize wheel (~15 s):
+// Physically based motion of a hand-spun prize wheel (9–16 s depending on throw strength):
 //   1. flick    – a quick hand throw brings the wheel to full speed in ~0.3 s:
 //                    v = v0 · sin²(π/2 · u)
 //   2. coasting – released at full speed, then slowed by friction (bearing + flapper,
@@ -25,11 +25,25 @@ export const EDGE_MARGIN = 0.12;
  * realistic hand spin for a large prize wheel.
  */
 export const MAX_SPEED = 480;
-const MIN_SPEED = 360;
 
-/** Each spin lasts a random time in this range ("about 15 s"). */
-export const MIN_DURATION_S = 14;
-export const MAX_DURATION_S = 16;
+/**
+ * Spin strength 0..1 (from how long Space is held) maps to how hard the wheel is thrown:
+ *   gentle (0): ~260°/s release speed, ~9 s spin
+ *   full   (1): ~470°/s (cap 480), ~16 s spin, more turns
+ */
+export const GENTLE = { speed: 260, duration: 9 };
+export const FULL = { speed: 470, duration: 16 };
+export const DEFAULT_STRENGTH = 0.5;
+/** Width of the release-speed window used to snap the stop onto the chosen slice. */
+const SPEED_WINDOW = 140;
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** Expected duration range (s) for a strength – used by tests. */
+export function durationRange(strength: number): [number, number] {
+  const d = lerp(GENTLE.duration, FULL.duration, Math.min(1, Math.max(0, strength)));
+  return [d - 0.4, d + 0.4];
+}
 
 export interface SpinPlan {
   segment: Segment;
@@ -51,6 +65,8 @@ export interface SpinOptions {
    * at random; the motion is generated exactly like a normal spin.
    */
   kind?: DrinkKind;
+  /** How hard the wheel is thrown, 0 (gentle tap) .. 1 (full charge). Default 0.5. */
+  strength?: number;
 }
 
 function pickSegment(opts: SpinOptions): Segment {
@@ -71,8 +87,11 @@ export function createSpinPlan(startDeg: number, opts: SpinOptions = {}): SpinPl
   // Wheel-frame angle that must end under the pointer -> required rotation (mod 360).
   const restMod = mod360(-(segment.centerDeg + offset));
 
-  // Timing (seconds).
-  const total = randomRange(MIN_DURATION_S, MAX_DURATION_S);
+  const strength = Math.min(1, Math.max(0, opts.strength ?? DEFAULT_STRENGTH));
+
+  // Timing (seconds): stronger throws spin longer.
+  const [dMin, dMax] = durationRange(strength);
+  const total = randomRange(dMin, dMax);
   const ta = randomRange(0.25, 0.38); // hand flick
   const td = total - ta; // coasting
 
@@ -88,13 +107,16 @@ export function createSpinPlan(startDeg: number, opts: SpinOptions = {}): SpinPl
   // Distance covered for a given release speed (push + coast).
   const distPerSpeed = ta / 2 + td * f;
 
-  // Pick a natural release speed, then snap the stop point to the chosen slice.
-  const nominalSpeed = randomRange(430, 470);
+  // Release speed from strength (small natural variation), then snap the stop point to the
+  // chosen slice within a window around it (always ≥ SPEED_WINDOW wide so a slice fits).
+  const nominalSpeed = lerp(GENTLE.speed, FULL.speed, strength) + randomRange(-10, 10);
+  const maxSpeed = Math.min(nominalSpeed + SPEED_WINDOW / 2, MAX_SPEED);
+  const minSpeed = Math.min(nominalSpeed - SPEED_WINDOW / 2, MAX_SPEED - SPEED_WINDOW);
   const nominalEnd = startDeg + nominalSpeed * distPerSpeed;
   let endDeg = startDeg + restMod - mod360(startDeg) + 360 * Math.round((nominalEnd - startDeg) / 360);
   const speedFor = (end: number) => (end - startDeg) / distPerSpeed;
-  while (speedFor(endDeg) > MAX_SPEED) endDeg -= 360;
-  while (speedFor(endDeg) < MIN_SPEED) endDeg += 360;
+  while (speedFor(endDeg) > maxSpeed) endDeg -= 360;
+  while (speedFor(endDeg) < minSpeed) endDeg += 360;
   const v0 = speedFor(endDeg);
 
   // Drag coefficient for this v0 (deg⁻¹): c = θ0·r / (v0·td)

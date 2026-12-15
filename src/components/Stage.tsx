@@ -4,14 +4,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { labelFont, titleFont } from "@/app/fonts";
 import { STAGE_H, STAGE_W } from "@/lib/layout";
 import { SEGMENT_DEG, dividerBucket, mod360, type DrinkKind } from "@/lib/segments";
-import { createSpinPlan, type SpinPlan } from "@/lib/spinPlan";
+import { createShotsSchedule, type ShotsSchedule } from "@/lib/shotsSchedule";
+import { DEFAULT_STRENGTH, createSpinPlan, type SpinPlan } from "@/lib/spinPlan";
 import { playChime, playTick, unlockAudio } from "@/lib/sound";
 import { BLUR_LEVELS, buildWheelLayers } from "@/lib/wheelArt";
+import PowerMeter from "./PowerMeter";
 import ResultOverlay from "./ResultOverlay";
+import RotatePrompt from "./RotatePrompt";
 import SpinButton from "./SpinButton";
 import Wheel from "./Wheel";
 
-type Phase = "loading" | "idle" | "spinning" | "result";
+type Phase = "loading" | "idle" | "charging" | "spinning" | "result";
 
 const RESULT_DELAY_MS = 400; // pause after the wheel stops, before the overlay
 const OVERLAY_MS = 5000; // auto-close
@@ -23,6 +26,28 @@ const FLAP_MAX_DEG = 11; // deflection when a divider pushes it fully
 const FLAP_CONTACT_DEG = 6.5; // divider contact window (landing margin is 7.2°)
 const FLAP_OMEGA = 2 * Math.PI * 7; // spring natural frequency (rad/s)
 const FLAP_ZETA = 0.32; // damping ratio
+
+// Hold-to-charge (Space / X / Z): strength = hold time / CHARGE_MS, capped at 1.
+const CHARGE_MS = 1500;
+const MIN_STRENGTH = 0.04; // a quick tap still gives a gentle spin
+const PULL_MAX_DEG = 10; // wheel winds back this far at full charge
+const TOAST_MS = 2000;
+
+const easeOutCubic = (x: number) => 1 - (1 - x) ** 3;
+
+/** Degrees the wheel can wind back from `pos` before a divider would reach the pointer. */
+function roomBehind(pos: number) {
+  const a = mod360(-pos); // wheel-frame angle under the pointer; winding back increases it
+  return (((SEGMENT_DEG / 2 - a) % SEGMENT_DEG) + SEGMENT_DEG) % SEGMENT_DEG || SEGMENT_DEG;
+}
+
+function formatStatus(st: ReturnType<ShotsSchedule["status"]>) {
+  if (!st.started) return "Clock not started · starts on the first spin";
+  const m = Math.floor(st.msLeftInBlock / 60000);
+  const sec = Math.floor((st.msLeftInBlock % 60000) / 1000);
+  const shots = st.used ? "used" : st.armed ? "ARMED · next spin" : st.pending ? "pending (random)" : "waiting";
+  return `Block ${st.block} · ${m}:${String(sec).padStart(2, "0")} left · SHOTS: ${shots}`;
+}
 
 // Motion blur = arc the wheel travels during one displayed frame × this "shutter" fraction.
 // ~1 makes consecutive frames join up into continuous motion (the eye sees no jumps).
@@ -45,10 +70,32 @@ export default function Stage() {
   const [scale, setScale] = useState(1);
   const [cursorHidden, setCursorHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [operatorNote, setOperatorNote] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const rotorRef = useRef<HTMLDivElement>(null);
   const layersHostRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<HTMLImageElement>(null);
+  const meterFillRef = useRef<HTMLDivElement>(null);
+  const meterFrameRef = useRef<HTMLDivElement>(null);
+
+  /** Wheel angle currently on screen (differs from rotationRef while charging). */
+  const displayAngleRef = useRef(0);
+  const chargeRef = useRef<{ code: string; force?: DrinkKind; start: number; pull: number } | null>(null);
+  /** Key codes whose next keyup must be ignored (the press that closed the overlay). */
+  const ignoreKeyUpRef = useRef(new Set<string>());
+  const scheduleRef = useRef<ShotsSchedule | null>(null);
+  const schedule = () => {
+    if (!scheduleRef.current) {
+      // Dev-only test hook: ?blockMs=60000 shortens the 8-minute block. Never in production.
+      const blockMs =
+        process.env.NODE_ENV !== "production"
+          ? Number(new URLSearchParams(window.location.search).get("blockMs")) || undefined
+          : undefined;
+      scheduleRef.current = createShotsSchedule(undefined, undefined, blockMs);
+    }
+    return scheduleRef.current;
+  };
 
   const phaseRef = useRef<Phase>("loading");
   const rotationRef = useRef(0);
@@ -244,6 +291,7 @@ export default function Stage() {
 
         // Done.
         rotationRef.current = mod360(plan.endDeg);
+        displayAngleRef.current = rotationRef.current;
         rotor.style.transform = `rotate(${rotationRef.current.toFixed(3)}deg)`;
         pointer.style.transform = "rotate(0deg)";
         setBlur(0);
@@ -255,48 +303,174 @@ export default function Stage() {
     [showResult],
   );
 
-  /** Start a spin. `kind` forces the result (operator shortcuts); omitted = fully random. */
-  const spin = useCallback((kind?: DrinkKind) => {
+  /**
+   * Launch the wheel. The result comes from the SHOTS schedule (once per 8-minute block);
+   * `force` = operator shortcut (X: SHOTS, uses up the block; Z: SOFT DRINKS).
+   */
+  const launch = useCallback(
+    (strength: number, force?: DrinkKind) => {
+      const p = phaseRef.current;
+      if (p !== "idle" && p !== "charging") return;
+      unlockAudio();
+      // Drop focus from a clicked button so a later Space/Enter can't "click" it again.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      const kind = schedule().decide(force);
+      setPhaseBoth("spinning");
+      runSpin(createSpinPlan(displayAngleRef.current, { kind, strength }));
+    },
+    [runSpin],
+  );
+  const spinMedium = useCallback(() => launch(DEFAULT_STRENGTH), [launch]);
+
+  // ---- Hold to charge ------------------------------------------------------------
+  const setMeter = (s: number) => {
+    if (meterFillRef.current) meterFillRef.current.style.transform = `scaleX(${s.toFixed(3)})`;
+    meterFrameRef.current?.classList.toggle("meter-full", s >= 1);
+  };
+
+  const startCharge = useCallback((code: string, force?: DrinkKind) => {
     if (phaseRef.current !== "idle") return;
     unlockAudio();
-    // Drop focus from a clicked button so a later Space/Enter can't "click" it again.
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    setPhaseBoth("spinning");
-    runSpin(createSpinPlan(rotationRef.current, { kind }));
-  }, [runSpin]);
-  const spinRandom = useCallback(() => spin(), [spin]);
+    const rest = rotationRef.current;
+    chargeRef.current = {
+      code,
+      force,
+      start: performance.now(),
+      // Wind back at most up to just before the divider behind the pointer.
+      pull: Math.max(2, Math.min(PULL_MAX_DEG, roomBehind(rest) - 1.5)),
+    };
+    setMeter(0);
+    setPhaseBoth("charging");
+
+    const rotor = rotorRef.current;
+    const frame = (now: number) => {
+      const c = chargeRef.current;
+      if (!c || !rotor) return;
+      const s = Math.min(1, (now - c.start) / CHARGE_MS);
+      const angle = rest - c.pull * easeOutCubic(s);
+      rotor.style.transform = `rotate(${mod360(angle).toFixed(3)}deg)`;
+      displayAngleRef.current = angle;
+      setMeter(s);
+      rafRef.current = requestAnimationFrame(frame);
+    };
+    rafRef.current = requestAnimationFrame(frame);
+  }, []);
+
+  const releaseCharge = useCallback(
+    (code: string) => {
+      const c = chargeRef.current;
+      if (!c || c.code !== code) return;
+      chargeRef.current = null;
+      cancelAnimationFrame(rafRef.current);
+      const s = Math.min(1, (performance.now() - c.start) / CHARGE_MS);
+      launch(Math.max(MIN_STRENGTH, s), c.force);
+    },
+    [launch],
+  );
+
+  /** Key-up lost (window blurred): drop the charge and ease the wheel back to rest. */
+  const cancelCharge = useCallback(() => {
+    if (!chargeRef.current) return;
+    chargeRef.current = null;
+    cancelAnimationFrame(rafRef.current);
+    const rotor = rotorRef.current;
+    const from = displayAngleRef.current;
+    const to = rotationRef.current;
+    const t0 = performance.now();
+    const back = (now: number) => {
+      const u = Math.min(1, (now - t0) / 300);
+      const a = from + (to - from) * easeOutCubic(u);
+      if (rotor) rotor.style.transform = `rotate(${mod360(a).toFixed(3)}deg)`;
+      displayAngleRef.current = a;
+      if (u < 1) rafRef.current = requestAnimationFrame(back);
+    };
+    rafRef.current = requestAnimationFrame(back);
+    setMeter(0);
+    setPhaseBoth("idle");
+  }, []);
+
+  // ---- Operator note / toast -----------------------------------------------------
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), TOAST_MS);
+  };
+  const statusTimerRef = useRef(0);
+  const showStatus = () => {
+    const update = () => setOperatorNote(formatStatus(schedule().status()));
+    update();
+    clearInterval(statusTimerRef.current);
+    statusTimerRef.current = window.setInterval(update, 500);
+  };
+  const hideStatus = () => {
+    clearInterval(statusTimerRef.current);
+    setOperatorNote(null);
+  };
 
   // ---- Keyboard ------------------------------------------------------------------
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Space") e.preventDefault(); // no page scroll / button activation
       if (e.repeat) return;
-      if (e.key === "f" || e.key === "F") {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      // Operator keys.
+      if (e.shiftKey && e.code === "KeyR") {
+        schedule().reset();
+        showToast("Schedule reset · 8-minute clock restarts on the next spin");
+        return;
+      }
+      if (e.shiftKey && e.code === "KeyS") {
+        showStatus();
+        return;
+      }
+      if (e.code === "KeyF") {
         if (document.fullscreenElement) void document.exitFullscreen();
         else void document.documentElement.requestFullscreen().catch(() => {});
         return;
       }
+
       if (phaseRef.current === "result") {
         e.preventDefault();
         closeOverlay();
+        ignoreKeyUpRef.current.add(e.code); // this press must not also charge/spin
         return;
       }
-      if (e.key === " " || e.key === "Enter") {
+      if (phaseRef.current !== "idle") return;
+
+      if (e.code === "Space") startCharge("Space");
+      else if (e.code === "KeyX") startCharge("KeyX", "shots"); // operator: guaranteed SHOTS
+      else if (e.code === "KeyZ") startCharge("KeyZ", "soft"); // operator: guaranteed SOFT DRINKS
+      else if (e.key === "Enter") {
         e.preventDefault();
-        spin();
-      } else if (e.code === "KeyX") {
-        spin("shots"); // operator shortcut: guaranteed SHOTS
-      } else if (e.code === "KeyZ") {
-        spin("soft"); // operator shortcut: guaranteed SOFT DRINKS
+        launch(DEFAULT_STRENGTH);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [spin, closeOverlay]);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "KeyS" || e.key === "Shift") hideStatus();
+      if (ignoreKeyUpRef.current.delete(e.code)) return;
+      releaseCharge(e.code);
+    };
+    const onBlur = () => {
+      cancelCharge();
+      hideStatus();
+      ignoreKeyUpRef.current.clear();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [launch, startCharge, releaseCharge, cancelCharge, closeOverlay]);
 
   useEffect(
     () => () => {
       cancelAnimationFrame(rafRef.current);
       clearTimers();
+      clearInterval(statusTimerRef.current);
     },
     [],
   );
@@ -325,10 +499,19 @@ export default function Stage() {
           rotorRef={rotorRef}
           layersHostRef={layersHostRef}
           pointerRef={pointerRef}
-          onSpin={spinRandom}
+          onSpin={spinMedium}
         />
 
-        <SpinButton disabled={phase !== "idle"} onSpin={spinRandom} />
+        <SpinButton disabled={phase !== "idle"} onSpin={spinMedium} />
+
+        <PowerMeter visible={phase === "charging"} fillRef={meterFillRef} frameRef={meterFrameRef} />
+
+        {/* Operator-only note (Shift+S held) / reset confirmation (Shift+R). */}
+        {(operatorNote || toast) && (
+          <div className="pointer-events-none absolute left-6 top-6 z-40 rounded-full bg-black/75 px-5 py-2 font-label text-[20px] font-extrabold tracking-wide text-amber-100 shadow-lg">
+            {operatorNote ?? toast}
+          </div>
+        )}
 
         {result && <ResultOverlay kind={result} closing={closing} onClose={closeOverlay} />}
 
@@ -343,6 +526,9 @@ export default function Stage() {
           </p>
         </div>
       </div>
+
+      {/* Upright phones: ask to rotate (the stage is a widescreen TV layout). */}
+      <RotatePrompt />
     </main>
   );
 }
