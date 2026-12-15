@@ -31,7 +31,7 @@ export default function SpinButton({ disabled, onSpin }: { disabled: boolean; on
           boxShadow: "inset 0 3px 8px rgba(255,255,255,0.35), inset 0 -6px 10px rgba(0,0,0,0.35)",
         }}
       >
-        SPIN me
+        SPIN
       </span>
     </button>
   );
