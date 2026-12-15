@@ -1,36 +1,46 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# HardTalk Christmas Wheel
 
-## Getting Started
+Spin-the-wheel for the big screen: Next.js (static export) + Tailwind CSS.
 
-First, run the development server:
+## At the event (offline)
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+Double-click `start-wheel.bat`. It builds once if needed, serves the site on
+http://localhost:3000 and opens the browser. Press **F** for fullscreen.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Or by hand: `npm run build`, then `npm run serve`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Controls
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Input | Action |
+| --- | --- |
+| Space / Enter, click the wheel, SPIN button | Spin (ignored while spinning) |
+| Any key / click on the result | Close the result early (it closes by itself after 5 s) |
+| F | Toggle fullscreen |
+| X | Operator shortcut: spin that always lands on **SHOTS** |
+| Z | Operator shortcut: spin that always lands on **SOFT DRINKS** |
 
-## Learn More
+Sound starts on the first spin (browser autoplay rule). The cursor hides after 3 s idle.
 
-To learn more about Next.js, take a look at the following resources:
+## Development
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- `npm run dev`: dev server.
+- `npm run assets`: regenerate `public/assets` from `../HardTalk_Christmas` (runs automatically before `dev` and `build`; skipped when that folder is absent, e.g. on Vercel).
+- `npm run check:fairness`: simulates 60,000 spins and checks equal odds per slice, landing accuracy and motion limits.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Deploying
 
-## Deploy on Vercel
+`out/` is a plain static site: upload it anywhere, or connect the repo to Vercel. The generated
+`public/assets` are committed so the build doesn't need the source artwork.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## How it works
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- `src/lib/spinPlan.ts`: the winning slice comes from `crypto.getRandomValues` with rejection
+  sampling. The landing point is random inside the slice (never within 12% of a divider). The
+  motion (quick hand flick, then coasting under friction + light air drag, ~15 s) is then solved to
+  stop exactly there.
+- `src/lib/wheelArt.ts`: draws the wheel and labels to a canvas at start-up and bakes a ladder of
+  rotational motion-blur copies (0–12°). Each frame shows the blur matching the arc the wheel
+  moves in that frame (adapts to 30/60 Hz). Top speed is capped at 480°/s (≤ 16° per frame at
+  30 Hz) so fast spins don't strobe, ghost or appear to run backwards.
+- `src/components/Stage.tsx`: 1920×1080 stage scaled to the screen. A single `requestAnimationFrame`
+  loop writes `transform` and `opacity` only, plus the pointer-flapper spring and tick sounds.

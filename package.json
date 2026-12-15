@@ -3,10 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "assets": "node scripts/build-assets.mjs",
+    "predev": "npm run assets",
     "dev": "next dev",
+    "prebuild": "npm run assets",
     "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "serve": "serve out -l 3000",
+    "lint": "eslint",
+    "check:fairness": "tsx scripts/check-fairness.ts"
   },
   "dependencies": {
     "next": "16.5.1",
@@ -20,7 +24,10 @@
     "@types/react-dom": "^19",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
+    "serve": "^14.2.8",
+    "sharp": "^0.35.6",
     "tailwindcss": "4.3.3",
+    "tsx": "^4.23.16",
     "typescript": "^5"
   }
 }
