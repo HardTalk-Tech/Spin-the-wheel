@@ -6,21 +6,19 @@ import Confetti from "./Confetti";
 interface Props {
   kind: DrinkKind;
   closing: boolean;
-  onClose: () => void;
 }
 
-/** Full-stage result overlay. Animations use only transform/opacity. */
-export default function ResultOverlay({ kind, closing, onClose }: Props) {
+/** Full-stage result overlay (closed with Q or the auto-close timer). Animations use only transform/opacity. */
+export default function ResultOverlay({ kind, closing }: Props) {
   const info = RESULT_INFO[kind];
   const isShots = kind === "shots";
 
   return (
     <div
       className={[
-        "absolute inset-0 z-20 cursor-pointer transition-opacity duration-500",
+        "absolute inset-0 z-20 transition-opacity duration-500",
         closing ? "opacity-0" : "animate-overlay-in",
       ].join(" ")}
-      onClick={onClose}
       role="dialog"
       aria-label={`Result: ${info.title}`}
     >

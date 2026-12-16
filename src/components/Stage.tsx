@@ -199,8 +199,12 @@ export default function Stage() {
     }, OVERLAY_FADE_MS);
   }, []);
 
+  /** Latest spin result (memory only), replayed with L. */
+  const lastWinRef = useRef<DrinkKind | null>(null);
+
   const showResult = useCallback(
     (kind: DrinkKind) => {
+      lastWinRef.current = kind;
       setResult(kind);
       setClosing(false);
       setPhaseBoth("result");
@@ -429,14 +433,22 @@ export default function Stage() {
         return;
       }
 
+      // Overlay up: only Q closes it early (it also auto-closes); other keys do nothing.
       if (phaseRef.current === "result") {
         e.preventDefault();
-        closeOverlay();
-        ignoreKeyUpRef.current.add(e.code); // this press must not also charge/spin
+        if (e.code === "KeyQ") {
+          closeOverlay();
+          ignoreKeyUpRef.current.add(e.code);
+        }
         return;
       }
       if (phaseRef.current !== "idle") return;
 
+      if (e.code === "KeyL") {
+        // Replay the latest win (does not touch the SHOTS schedule).
+        if (lastWinRef.current) showResult(lastWinRef.current);
+        return;
+      }
       if (e.code === "Space") startCharge("Space");
       else if (e.code === "KeyX") startCharge("KeyX", "shots"); // operator: guaranteed SHOTS
       else if (e.code === "KeyZ") startCharge("KeyZ", "soft"); // operator: guaranteed SOFT DRINKS
@@ -464,7 +476,7 @@ export default function Stage() {
       window.removeEventListener("blur", onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [launch, startCharge, releaseCharge, cancelCharge, closeOverlay]);
+  }, [launch, startCharge, releaseCharge, cancelCharge, closeOverlay, showResult]);
 
   useEffect(
     () => () => {
@@ -513,7 +525,7 @@ export default function Stage() {
           </div>
         )}
 
-        {result && <ResultOverlay kind={result} closing={closing} onClose={closeOverlay} />}
+        {result && <ResultOverlay kind={result} closing={closing} />}
 
         {/* Loading cover until all art and fonts are ready. */}
         <div
