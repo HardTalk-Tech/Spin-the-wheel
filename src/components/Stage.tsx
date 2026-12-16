@@ -4,9 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { labelFont, titleFont } from "@/app/fonts";
 import { STAGE_H, STAGE_W } from "@/lib/layout";
 import { SEGMENT_DEG, dividerBucket, mod360, type DrinkKind } from "@/lib/segments";
-import { createShotsSchedule, type ShotsSchedule } from "@/lib/shotsSchedule";
 import { DEFAULT_STRENGTH, createSpinPlan, type SpinPlan } from "@/lib/spinPlan";
-import { playChime, playTick, unlockAudio } from "@/lib/sound";
+import { playChime, playSadTrombone, playTick, unlockAudio } from "@/lib/sound";
+import { V1, V2, type ResultSchedule } from "@/lib/variants";
 import { BLUR_LEVELS, buildWheelLayers } from "@/lib/wheelArt";
 import PowerMeter from "./PowerMeter";
 import ResultOverlay from "./ResultOverlay";
@@ -41,13 +41,7 @@ function roomBehind(pos: number) {
   return (((SEGMENT_DEG / 2 - a) % SEGMENT_DEG) + SEGMENT_DEG) % SEGMENT_DEG || SEGMENT_DEG;
 }
 
-function formatStatus(st: ReturnType<ShotsSchedule["status"]>) {
-  if (!st.started) return "Clock not started · starts on the first spin";
-  const m = Math.floor(st.msLeftInBlock / 60000);
-  const sec = Math.floor((st.msLeftInBlock % 60000) / 1000);
-  const shots = st.used ? "used" : st.armed ? "ARMED · next spin" : st.pending ? "pending (random)" : "waiting";
-  return `Block ${st.block} · ${m}:${String(sec).padStart(2, "0")} left · SHOTS: ${shots}`;
-}
+const VARIANTS = { v1: V1, v2: V2 };
 
 // Motion blur = arc the wheel travels during one displayed frame × this "shutter" fraction.
 // ~1 makes consecutive frames join up into continuous motion (the eye sees no jumps).
@@ -63,7 +57,9 @@ function loadImage(src: string) {
   });
 }
 
-export default function Stage() {
+/** `variant`: "v1" (/) SHOTS vs SOFT DRINKS on the 8-minute schedule; "v2" (/v2) SHOTS vs TRY AGAIN, 3 per 10 spins. */
+export default function Stage({ variant: variantName = "v1" }: { variant?: keyof typeof VARIANTS }) {
+  const variant = VARIANTS[variantName];
   const [phase, setPhase] = useState<Phase>("loading");
   const [result, setResult] = useState<DrinkKind | null>(null);
   const [closing, setClosing] = useState(false);
@@ -84,16 +80,9 @@ export default function Stage() {
   const chargeRef = useRef<{ code: string; force?: DrinkKind; start: number; pull: number } | null>(null);
   /** Key codes whose next keyup must be ignored (the press that closed the overlay). */
   const ignoreKeyUpRef = useRef(new Set<string>());
-  const scheduleRef = useRef<ShotsSchedule | null>(null);
+  const scheduleRef = useRef<ResultSchedule | null>(null);
   const schedule = () => {
-    if (!scheduleRef.current) {
-      // Dev-only test hook: ?blockMs=60000 shortens the 8-minute block. Never in production.
-      const blockMs =
-        process.env.NODE_ENV !== "production"
-          ? Number(new URLSearchParams(window.location.search).get("blockMs")) || undefined
-          : undefined;
-      scheduleRef.current = createShotsSchedule(undefined, undefined, blockMs);
-    }
+    if (!scheduleRef.current) scheduleRef.current = variant.createSchedule();
     return scheduleRef.current;
   };
 
@@ -128,15 +117,14 @@ export default function Stage() {
     let cancelled = false;
     (async () => {
       const [wheel] = await Promise.all([
-        loadImage("/assets/wheel.webp"),
+        loadImage(variant.wheelImage),
         loadImage("/assets/background.webp"),
         loadImage("/assets/pointer.webp"),
         loadImage("/assets/badge.webp"),
-        loadImage("/assets/shot.webp"),
-        loadImage("/assets/cola.webp"),
+        ...variant.resultImages.map(loadImage),
         document.fonts.load(`400 64px ${titleFont.style.fontFamily}`),
       ]);
-      const layers = await buildWheelLayers(wheel, labelFont.style.fontFamily);
+      const layers = await buildWheelLayers(wheel, labelFont.style.fontFamily, undefined, variant.labels);
       if (cancelled) return;
       layers.levels.forEach((c, i) => {
         c.style.opacity = i === 0 ? "1" : "0";
@@ -148,7 +136,7 @@ export default function Stage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [variant]);
 
   // ---- Keep the screen awake -----------------------------------------------------
   useEffect(() => {
@@ -208,7 +196,8 @@ export default function Stage() {
       setResult(kind);
       setClosing(false);
       setPhaseBoth("result");
-      playChime();
+      if (kind === "tryagain") playSadTrombone(); // v2 miss: sad trombone
+      else playChime();
       later(closeOverlay, OVERLAY_MS);
     },
     [closeOverlay],
@@ -320,9 +309,10 @@ export default function Stage() {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       const kind = schedule().decide(force);
       setPhaseBoth("spinning");
-      runSpin(createSpinPlan(displayAngleRef.current, { kind, strength }));
+      runSpin(createSpinPlan(displayAngleRef.current, { kind, strength, segments: variant.segments }));
     },
-    [runSpin],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [runSpin, variant],
   );
   const spinMedium = useCallback(() => launch(DEFAULT_STRENGTH), [launch]);
 
@@ -400,7 +390,7 @@ export default function Stage() {
   };
   const statusTimerRef = useRef(0);
   const showStatus = () => {
-    const update = () => setOperatorNote(formatStatus(schedule().status()));
+    const update = () => setOperatorNote(schedule().statusText());
     update();
     clearInterval(statusTimerRef.current);
     statusTimerRef.current = window.setInterval(update, 500);
@@ -420,7 +410,7 @@ export default function Stage() {
       // Operator keys.
       if (e.shiftKey && e.code === "KeyR") {
         schedule().reset();
-        showToast("Schedule reset · 8-minute clock restarts on the next spin");
+        showToast(variant.resetToast);
         return;
       }
       if (e.shiftKey && e.code === "KeyS") {
@@ -451,7 +441,7 @@ export default function Stage() {
       }
       if (e.code === "Space") startCharge("Space");
       else if (e.code === "KeyX") startCharge("KeyX", "shots"); // operator: guaranteed SHOTS
-      else if (e.code === "KeyZ") startCharge("KeyZ", "soft"); // operator: guaranteed SOFT DRINKS
+      else if (e.code === "KeyZ") startCharge("KeyZ", variant.otherKind); // operator: guaranteed SOFT DRINKS (v1) / TRY AGAIN (v2)
       else if (e.key === "Enter") {
         e.preventDefault();
         launch(DEFAULT_STRENGTH);
@@ -476,7 +466,7 @@ export default function Stage() {
       window.removeEventListener("blur", onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [launch, startCharge, releaseCharge, cancelCharge, closeOverlay, showResult]);
+  }, [launch, startCharge, releaseCharge, cancelCharge, closeOverlay, showResult, variant]);
 
   useEffect(
     () => () => {

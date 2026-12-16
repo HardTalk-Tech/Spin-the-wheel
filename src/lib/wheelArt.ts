@@ -10,7 +10,7 @@ export const BLUR_LEVELS = [0, 2.5, 5, 8, 12];
 /** Source-art coordinate space of Wheel_with_drinks.png. */
 const ART = 4096;
 
-interface Label {
+export interface Label {
   lines: string[];
   x: number; // centre, art px
   y: number; // first baseline centre, art px
@@ -22,13 +22,25 @@ const SHOTS = "#d6202b";
 const SOFT = "#1f7a3a";
 
 // Positions measured from the drink bounding boxes in 03_Parts/Drinks_layer.png.
-const LABELS: Label[] = [
+export const LABELS: Label[] = [
   { lines: ["SHOTS"], x: 2048, y: 1236, color: SHOTS, size: 132 },
   { lines: ["SOFT", "DRINKS"], x: 3148, y: 1712, color: SOFT, size: 108 },
   { lines: ["SOFT", "DRINKS"], x: 3164, y: 3024, color: SOFT, size: 108 },
   { lines: ["SHOTS"], x: 2048, y: 3436, color: SHOTS, size: 132 },
   { lines: ["SOFT", "DRINKS"], x: 932, y: 3024, color: SOFT, size: 108 },
   { lines: ["SOFT", "DRINKS"], x: 948, y: 1712, color: SOFT, size: 108 },
+];
+
+// v2 wheel (SHOTS / TRY AGAIN alternating, see build-assets.mjs). SHOTS labels sit under the
+// glass like v1's top one; TRY AGAIN slices have no picture, so their label is centred on the
+// slice (≈1250 art px from the hub along the slice's centre line).
+export const LABELS_V2: Label[] = [
+  { lines: ["SHOTS"], x: 2048, y: 1236, color: SHOTS, size: 132 },
+  { lines: ["TRY", "AGAIN"], x: 3130, y: 1365, color: SOFT, size: 124 },
+  { lines: ["SHOTS"], x: 3174, y: 2930, color: SHOTS, size: 132 },
+  { lines: ["TRY", "AGAIN"], x: 2048, y: 3240, color: SOFT, size: 124 },
+  { lines: ["SHOTS"], x: 938, y: 2930, color: SHOTS, size: 132 },
+  { lines: ["TRY", "AGAIN"], x: 966, y: 1365, color: SOFT, size: 124 },
 ];
 
 export interface WheelLayers {
@@ -46,13 +58,13 @@ function makeCanvas(size: number) {
   return [c, ctx] as const;
 }
 
-function drawLabels(ctx: CanvasRenderingContext2D, size: number, fontFamily: string) {
+function drawLabels(ctx: CanvasRenderingContext2D, size: number, fontFamily: string, labels: Label[]) {
   const k = size / ART;
   ctx.save();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
-  for (const l of LABELS) {
+  for (const l of labels) {
     const px = l.size * k;
     ctx.font = `900 ${px}px ${fontFamily}`;
     l.lines.forEach((line, i) => {
@@ -114,11 +126,12 @@ export async function buildWheelLayers(
   wheel: HTMLImageElement,
   fontFamily: string,
   size = 1280,
+  labels: Label[] = LABELS,
 ): Promise<WheelLayers> {
   await document.fonts.load(`900 64px ${fontFamily}`);
   const [sharp, ctx] = makeCanvas(size);
   ctx.drawImage(wheel, 0, 0, size, size);
-  drawLabels(ctx, size, fontFamily);
+  drawLabels(ctx, size, fontFamily, labels);
   const levels = BLUR_LEVELS.map((deg) => (deg === 0 ? sharp : rotationalBlur(sharp, size, deg)));
   return { levels };
 }

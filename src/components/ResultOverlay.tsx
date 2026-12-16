@@ -46,27 +46,31 @@ export default function ResultOverlay({ kind, closing }: Props) {
         style={{ background: "radial-gradient(circle, rgba(255, 214, 110, 0.55) 0%, rgba(255, 180, 60, 0) 70%)" }}
       />
 
-      {/* Drink art. */}
-      <div className="absolute inset-x-0 top-[44%] flex -translate-y-1/2 justify-center">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={info.image}
-          alt=""
-          draggable={false}
-          className="animate-pop-in"
-          style={{
-            height: isShots ? 540 : 600,
-            filter: "drop-shadow(0 24px 30px rgba(0, 0, 0, 0.55))",
-          }}
-        />
-      </div>
+      {/* Drink art (none for TRY AGAIN: its title is centred instead). */}
+      {info.image && (
+        <div className="absolute inset-x-0 top-[44%] flex -translate-y-1/2 justify-center">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={info.image}
+            alt=""
+            draggable={false}
+            className="animate-pop-in"
+            style={{
+              height: isShots ? 540 : 600,
+              filter: "drop-shadow(0 24px 30px rgba(0, 0, 0, 0.55))",
+            }}
+          />
+        </div>
+      )}
 
       {/* Title. */}
-      <div className="absolute inset-x-0 bottom-[7%] flex justify-center">
+      <div
+        className={`absolute inset-x-0 flex justify-center ${info.image ? "bottom-[7%]" : "top-[44%] -translate-y-1/2"}`}
+      >
         <h1
           className="animate-title-in font-title leading-none tracking-wide"
           style={{
-            fontSize: isShots ? 190 : 160,
+            fontSize: isShots ? 190 : info.image ? 160 : 220,
             color: info.color,
             WebkitTextStroke: "5px #ffe9a3",
             paintOrder: "stroke fill",

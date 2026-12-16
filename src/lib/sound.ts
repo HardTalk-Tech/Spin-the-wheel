@@ -88,3 +88,60 @@ function bell(freq: number, t: number, decay: number) {
     osc.stop(t + d + 0.05);
   }
 }
+
+/**
+ * Sad "wah wah wah waaah" (descending trombone) for a TRY AGAIN result: four falling notes,
+ * each a brassy sawtooth through a low-pass that opens and closes ("wah"), the last one long
+ * with a wobbling vibrato.
+ */
+export function playSadTrombone() {
+  if (!ctx || !master || ctx.state !== "running") return;
+  const notes = [293.66, 277.18, 261.63, 246.94]; // D4 C#4 C4 B3
+  const start = ctx.currentTime + 0.02;
+  notes.forEach((f, i) => {
+    const last = i === notes.length - 1;
+    wah(f, start + i * 0.5, last ? 1.6 : 0.42, last);
+  });
+}
+
+function wah(freq: number, t: number, dur: number, vibrato: boolean) {
+  if (!ctx || !master) return;
+  const out = ctx.createGain();
+  out.gain.setValueAtTime(0.0001, t);
+  out.gain.exponentialRampToValueAtTime(0.32, t + 0.04);
+  out.gain.setValueAtTime(0.32, t + dur - 0.12);
+  out.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+  // Mouth "wah": the filter opens quickly, then slowly closes.
+  const lp = ctx.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.Q.value = 6;
+  lp.frequency.setValueAtTime(350, t);
+  lp.frequency.exponentialRampToValueAtTime(1600, t + 0.09);
+  lp.frequency.exponentialRampToValueAtTime(500, t + dur);
+  lp.connect(out).connect(master);
+
+  // Two slightly detuned saws for a fuller brass tone; each note droops a little in pitch.
+  for (const detune of [-6, 6]) {
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.detune.value = detune;
+    osc.frequency.setValueAtTime(freq * 1.03, t);
+    osc.frequency.exponentialRampToValueAtTime(freq, t + 0.08);
+    if (vibrato) {
+      osc.frequency.setValueAtTime(freq, t + 0.3);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.94, t + dur); // sags at the end
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = 5.5;
+      const depth = ctx.createGain();
+      depth.gain.setValueAtTime(0, t);
+      depth.gain.linearRampToValueAtTime(freq * 0.035, t + 0.4);
+      lfo.connect(depth).connect(osc.frequency);
+      lfo.start(t);
+      lfo.stop(t + dur + 0.05);
+    }
+    osc.connect(lp);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+  }
+}

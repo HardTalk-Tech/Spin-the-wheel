@@ -172,6 +172,104 @@ for (const job of jobs) {
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// v2 wheel: SHOTS / TRY AGAIN alternating (slices 0, 2, 4 = SHOTS). The face is rebuilt
+// from the parts (Mint_ivory_face, Gold_dividers, Gold_rim): the ivory top slice is copied,
+// rotated by 120° and 240°, onto slices 2 and 4, so SHOTS slices are ivory and TRY AGAIN
+// slices mint. Each SHOTS slice gets the same single upright shot glass as v1; TRY AGAIN
+// slices get only a text label (drawn at runtime). Coordinates are in the 4096 px wheel art.
+{
+  const faceSrc = path.join(SRC, "03_Parts/Mint_ivory_face.png");
+  const dividersSrc = path.join(SRC, "03_Parts/Gold_dividers.png");
+  const rimSrc = path.join(SRC, "03_Parts/Gold_rim.png");
+  const drinksSrc = path.join(SRC, "03_Parts/Drinks_layer.png");
+  const out = path.join(OUT, "wheel-v2.webp");
+  if (await needsBuild(out, faceSrc, dividersSrc, rimSrc, drinksSrc)) {
+    const ART = 4096;
+    const C = ART / 2;
+    const GLASS_SCALE = 1.2;
+    const SHADOW_RGB = "rgb(97,53,18)";
+    const GLASS = { left: 1600, top: 640, width: 448, height: 450 }; // left glass of the top pair
+    const GLASS_CENTER_IN_CROP = 1853.5 - 1600;
+    // Glass centre x and base y per SHOTS slice: the top one where v1 has it, the two lower
+    // ones where the colas sit on those slices in Drinks_layer (bbox centres, y 2106..2894).
+    const SPOTS = [
+      { cx: 2048, baseY: GLASS.top + GLASS.height },
+      { cx: 3174, baseY: 2500 + Math.round((GLASS.height * GLASS_SCALE) / 2) },
+      { cx: 938, baseY: 2500 + Math.round((GLASS.height * GLASS_SCALE) / 2) },
+    ];
+
+    // Face rotated by `deg` (clockwise) about its centre, same canvas size.
+    const rotatedFace = async (deg) => {
+      const buf = await sharp(faceSrc).ensureAlpha().rotate(deg, { background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+      const m = await sharp(buf).metadata();
+      return sharp(buf)
+        .extract({ left: Math.round((m.width - ART) / 2), top: Math.round((m.height - ART) / 2), width: ART, height: ART })
+        .png()
+        .toBuffer();
+    };
+    // Wedge mask for the slice centred at `deg` (a hair wider each side; the gold dividers hide the seam).
+    const wedge = (deg) => {
+      const r = ART;
+      const pt = (a) => {
+        const t = (a * Math.PI) / 180;
+        return `${(C + r * Math.sin(t)).toFixed(1)},${(C - r * Math.cos(t)).toFixed(1)}`;
+      };
+      return Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${ART}" height="${ART}"><path d="M${C},${C} L${pt(deg - 30.2)} A${r},${r} 0 0 1 ${pt(deg + 30.2)} Z" fill="#fff"/></svg>`,
+      );
+    };
+    // [rotation, target slice centre]: the ivory top slice onto 120° and 240°, and the mint
+    // 120° slice onto the bottom (180°), which is ivory in the source face.
+    const sliceCopies = [];
+    for (const [rot, target] of [[120, 120], [240, 240], [60, 180]]) {
+      const piece = await sharp(await rotatedFace(rot)).composite([{ input: wedge(target), blend: "dest-in" }]).png().toBuffer();
+      sliceCopies.push({ input: piece, left: 0, top: 0 });
+    }
+
+    // Single glass (same prep as v1: faint shadow pixels in the bottom rows removed).
+    const { data, info } = await sharp(drinksSrc).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const { data: g } = await sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } })
+      .extract(GLASS)
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    for (let y = GLASS.height - 60; y < GLASS.height; y++) {
+      for (let x = 0; x < GLASS.width; x++) {
+        const i = (y * GLASS.width + x) * 4 + 3;
+        if (g[i] < 110) g[i] = 0;
+      }
+    }
+    const w = Math.round(GLASS.width * GLASS_SCALE);
+    const h = Math.round(GLASS.height * GLASS_SCALE);
+    const scaled = await sharp(await sharp(g, { raw: { width: GLASS.width, height: GLASS.height, channels: 4 } }).png().toBuffer())
+      .resize({ width: w, height: h, kernel: "lanczos3" })
+      .png()
+      .toBuffer();
+    const rx = Math.round(((2046 - 1661) / 2) * GLASS_SCALE * 0.9);
+    const sw = rx * 2 + 160;
+    const sh = 170;
+    const shadowSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${sw}" height="${sh}">
+      <defs><filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="11"/></filter></defs>
+      <ellipse cx="${sw / 2}" cy="${sh / 2}" rx="${rx}" ry="30" fill="${SHADOW_RGB}" fill-opacity="0.34" filter="url(#b)"/>
+    </svg>`);
+    const glasses = SPOTS.flatMap(({ cx, baseY }) => [
+      { input: shadowSvg, left: Math.round(cx - sw / 2), top: Math.round(baseY - 6 - sh / 2) },
+      { input: scaled, left: Math.round(cx - GLASS_CENTER_IN_CROP * GLASS_SCALE), top: baseY - h },
+    ]);
+
+    const composed = await sharp(faceSrc)
+      .ensureAlpha()
+      .composite([...sliceCopies, { input: dividersSrc }, { input: rimSrc }, ...glasses])
+      .png()
+      .toBuffer();
+    await sharp(composed)
+      .resize({ width: 1280, height: 1280, kernel: "lanczos3" })
+      .webp({ quality: 92, alphaQuality: 100, effort: 6 })
+      .toFile(out);
+    console.log("assets: Mint_ivory_face (recoloured) + dividers + rim + shot glasses -> public/assets/wheel-v2.webp");
+  }
+}
+
 // Result-screen art: the left glass of Shot_pair.png (the rims touch at x≈888).
 {
   const src = path.join(SRC, "03_Parts/Shot_pair.png");

@@ -67,15 +67,19 @@ export interface SpinOptions {
   kind?: DrinkKind;
   /** How hard the wheel is thrown, 0 (gentle tap) .. 1 (full charge). Default 0.5. */
   strength?: number;
+  /** The wheel's slices (default: the v1 wheel). */
+  segments?: Segment[];
 }
 
 function pickSegment(opts: SpinOptions): Segment {
-  if (opts.segmentIndex !== undefined) return SEGMENTS[opts.segmentIndex];
+  const segments = opts.segments ?? SEGMENTS;
+  if (opts.segmentIndex !== undefined) return segments[opts.segmentIndex];
   if (opts.kind) {
-    const pool = SEGMENTS.filter((s) => s.kind === opts.kind);
+    const pool = segments.filter((s) => s.kind === opts.kind);
+    if (pool.length === 0) throw new Error(`createSpinPlan: no "${opts.kind}" slice on this wheel`);
     return pool[randomInt(pool.length)];
   }
-  return SEGMENTS[randomInt(SEGMENT_COUNT)];
+  return segments[randomInt(SEGMENT_COUNT)];
 }
 
 export function createSpinPlan(startDeg: number, opts: SpinOptions = {}): SpinPlan {

@@ -3,9 +3,12 @@
 //    within the speed cap and the strength's duration range, with no frame jumps at 30 fps.
 // 2. Random slice choice is uniform within each kind.
 // 3. SHOTS schedule (once per 8-minute block, X/Z overrides, reset), on a simulated clock.
+// 4. v2 (/v2): spins land on the requested kind; exactly 3 SHOTS per 10 spins at uniform
+//    positions; X/Z overrides and their edge cases; reset.
 import { createShotsSchedule, memoryStorage, BLOCK_MS } from "../src/lib/shotsSchedule";
 import { createSpinPlan, durationRange, EDGE_MARGIN, MAX_SPEED } from "../src/lib/spinPlan";
-import { SEGMENT_DEG, mod360, segmentAtPointer, type DrinkKind } from "../src/lib/segments";
+import { SEGMENTS_V2, SEGMENT_DEG, mod360, segmentAtPointer, type DrinkKind } from "../src/lib/segments";
+import { BLOCK_SPINS, SHOTS_PER_BLOCK, createTenSpinSchedule } from "../src/lib/tenSpinSchedule";
 
 let failed = false;
 const fail = (msg: string) => {
@@ -171,6 +174,113 @@ function simulate(intervalMs: number, durationMs: number, opts: { forceAt?: Map<
   const ok = st.started && st.block === 1 && Math.abs(st.msLeftInBlock - BLOCK_MS) < 1;
   console.log(`  reset restarts the clock at the next spin: ${ok ? "OK" : "FAIL"}`);
   if (!ok) fail("reset");
+}
+
+// ---------------------------------------------------------------------------------------
+console.log("4. v2 wheel: SHOTS / TRY AGAIN, 3 per 10 spins");
+{
+  // Motion lands on the requested kind of the v2 wheel, away from dividers.
+  let bad = 0;
+  const counts: Record<number, number> = {};
+  let start = 0;
+  const N = 30000;
+  for (let i = 0; i < N; i++) {
+    const kind: DrinkKind = i % 2 ? "shots" : "tryagain";
+    const plan = createSpinPlan(start, { kind, strength: (i % 11) / 10, segments: SEGMENTS_V2 });
+    const end = plan.position(plan.durationMs + 1);
+    if (segmentAtPointer(end, SEGMENTS_V2).kind !== kind || plan.segment.kind !== kind) bad++;
+    const a = mod360(-end + SEGMENT_DEG / 2) % SEGMENT_DEG;
+    if (Math.min(a, SEGMENT_DEG - a) / SEGMENT_DEG < EDGE_MARGIN - 1e-9) bad++;
+    counts[plan.segment.index] = (counts[plan.segment.index] ?? 0) + 1;
+    start = mod360(end);
+  }
+  const chi2 = [0, 1, 2, 3, 4, 5].reduce((s, k) => s + ((counts[k] ?? 0) - N / 6) ** 2 / (N / 6), 0);
+  console.log(`  lands on requested kind: ${bad ? `${bad} failures` : "OK"}; slices ${JSON.stringify(counts)} chi²=${chi2.toFixed(2)} (fail if > 20.52)`);
+  if (bad) fail(`v2 motion: ${bad} failures`);
+  if (chi2 > 20.52) fail("v2 slice choice not uniform");
+}
+
+{
+  // Exactly 3 SHOTS in every block of 10, each position SHOTS 30% of the time.
+  const s = createTenSpinSchedule();
+  const BLOCKS = 100_000;
+  const perPos = new Array(BLOCK_SPINS).fill(0);
+  let badBlocks = 0;
+  for (let b = 0; b < BLOCKS; b++) {
+    let n = 0;
+    for (let i = 0; i < BLOCK_SPINS; i++) {
+      if (s.decide() === "shots") {
+        n++;
+        perPos[i]++;
+      }
+    }
+    if (n !== SHOTS_PER_BLOCK) badBlocks++;
+  }
+  const rates = perPos.map((c) => c / BLOCKS);
+  const worst = Math.max(...rates.map((r) => Math.abs(r - SHOTS_PER_BLOCK / BLOCK_SPINS)));
+  console.log(`  ${BLOCKS} blocks: blocks without exactly 3 SHOTS = ${badBlocks}`);
+  console.log(`  SHOTS rate by spin position: ${rates.map((r) => (r * 100).toFixed(1)).join(" ")} %`);
+  if (badBlocks) fail(`v2: ${badBlocks} blocks without exactly 3 SHOTS`);
+  if (worst > 0.006) fail("v2: SHOTS positions not uniform");
+}
+
+{
+  // X counts as a spin and uses one owed SHOTS: the block still ends with exactly 3, unless
+  // all 3 had already come up before X (then X is a 4th, by design).
+  let bad = 0;
+  for (let run = 0; run < 2000; run++) {
+    const s = createTenSpinSchedule();
+    const at = run % BLOCK_SPINS;
+    let n = 0;
+    let expected = 3;
+    for (let i = 0; i < BLOCK_SPINS; i++) {
+      if (i === at && s.status().shotsLeft === 0) expected = 4;
+      if (s.decide(i === at ? "shots" : undefined) === "shots") n++;
+    }
+    if (n !== expected) bad++;
+  }
+  // X past the cap still gives SHOTS (4 in the block); next block is fresh.
+  const s = createTenSpinSchedule();
+  const kinds: DrinkKind[] = [];
+  for (let i = 0; i < 4; i++) kinds.push(s.decide("shots"));
+  for (let i = 4; i < BLOCK_SPINS; i++) kinds.push(s.decide());
+  const overOk = kinds.every((k, i) => (i < 4 ? k === "shots" : k === "tryagain"));
+  let next = 0;
+  for (let i = 0; i < BLOCK_SPINS; i++) if (s.decide() === "shots") next++;
+  console.log(`  X counts in the block (3, or 4 if past the cap): ${bad ? "FAIL" : "OK"}; X past the cap gives SHOTS: ${overOk ? "OK" : "FAIL"}; next block 3: ${next === 3 ? "OK" : "FAIL"}`);
+  if (bad || !overOk || next !== 3) fail("v2 X override");
+}
+
+{
+  // Z counts as a spin; while SHOTS still fit, the block still ends with 3.
+  let bad = 0;
+  for (let run = 0; run < 2000; run++) {
+    const s = createTenSpinSchedule();
+    let n = 0;
+    for (let i = 0; i < BLOCK_SPINS; i++) if (s.decide(i < 7 ? "tryagain" : undefined) === "shots") n++;
+    if (n !== 3) bad++;
+  }
+  // Z when spins left = SHOTS left: TRY AGAIN anyway, the extra SHOTS is dropped.
+  const s = createTenSpinSchedule();
+  const kinds: DrinkKind[] = [];
+  for (let i = 0; i < 8; i++) kinds.push(s.decide("tryagain")); // 2 spins left, 3 owed -> 2 kept
+  kinds.push(s.decide("tryagain")); // 1 spin left, 1 kept
+  kinds.push(s.decide());
+  const dropOk = kinds.slice(0, 9).every((k) => k === "tryagain") && kinds[9] === "shots";
+  console.log(`  Z counts in the block (still 3): ${bad ? "FAIL" : "OK"}; Z with no room gives TRY AGAIN, extra SHOTS dropped: ${dropOk ? "OK" : "FAIL"}`);
+  if (bad || !dropOk) fail("v2 Z override");
+}
+
+{
+  // Reset starts a fresh block.
+  const s = createTenSpinSchedule();
+  for (let i = 0; i < 13; i++) s.decide();
+  const before = s.status();
+  s.reset();
+  const st = s.status();
+  const ok = before.block === 2 && before.spinsDone === 3 && st.block === 1 && st.spinsDone === 0 && st.shotsLeft === 3;
+  console.log(`  status and reset: ${ok ? "OK" : "FAIL"}`);
+  if (!ok) fail("v2 reset");
 }
 
 if (failed) {
